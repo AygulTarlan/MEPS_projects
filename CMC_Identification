@@ -1,0 +1,242 @@
+/*==============================================================================
+Project: Identifying Children with Medical Complexity (CMC) and parents in MEPS 2004–2019
+Author: Aygul Tarlan
+Purpose:
+  - Combine MEPS panels (2004–2019) for children ages 1–17
+  - Construct family-level and child-level indicators of disability / CMC
+  - Derive analysis variables (age groups, race/ethnicity, poverty, insurance,
+    perceived health/mental health, utilization, expenditures)
+  - Produce basic descriptive tables
+==============================================================================*/
+
+Libname parent base "C:\filepath";
+run;
+
+options nocenter nodate pageno=1;
+
+/*--------------------------------------------------------------
+1) STACK PANELS & INITIAL CHILD FILTER
+   - Inputs: parent.pan8 ... parent.pan23 (MEPS panels 8–23)
+   - Keep: children age 1–17 during two-year panel window
+   - Create: functional limitation flag (funclimt)
+--------------------------------------------------------------*/
+
+data parent.allyears1; set parent.pan8
+							parent.pan9
+							parent.pan10
+							parent.pan11
+							parent.pan12
+							parent.pan13
+							parent.pan14
+							parent.pan15
+							parent.pan16
+							parent.pan17
+							parent.pan18
+							parent.pan19
+							parent.pan20
+							parent.pan21
+							parent.pan22
+							parent.pan23; 
+* only want to look at children between 1 and 17 years of age over the two years;
+if 1<=age2x<=17;
+* Determine if a child has a  limitation: limited anyway, limited for health/behavoral cond, limited for 12+months;
+if (chlimi2=1 and chlihb2=1 and chlico2=1)
+    then funclimt=1;
+if funclimt ne 1 then funclimt=0;
+proc sort; by duid  descending age2x;
+run;
+
+/*--------------------------------------------------------------
+2) FAMILY-LEVEL CONSTRUCTS: BIRTH ORDER & NUMBER OF KIDS
+   - birthord: 1 if oldest (first within duid when sorted desc by age)
+   - numkids: total number of children in family (duid)
+--------------------------------------------------------------*/
+proc sort data= parent.allyears1;by duid  descending age2x;
+run;
+* Birth order at child-level;
+data prep2a (keep=duid dupersid birthord); set parent.allyears1; by duid; 
+if first.duid then recage=1; else recage + 1;
+if recage=1 then birthord=1; else if recage>0 then birthord=0;
+run;
+* Number of kids at family-level;
+data prep2b (keep=duid numkids); set parent.allyears1; by duid; 
+if first.duid then recage=1; else recage + 1;
+if last.duid then numkids=recage;
+if numkids>0; 
+run;
+
+/*--------------------------------------------------------------
+3) FAMILY-LEVEL limitation FLAG (famwdis)
+   - famwdis copies a child’s funclimt status at the family level
+   - Keep last record per family (duid)
+--------------------------------------------------------------*/
+proc sort data=parent.allyears1; by duid funclimt; run;
+data prep2c (keep=duid famwdis); set parent.allyears1; by duid; if last.duid;
+famwdis=funclimt;
+run;
+
+* Merge family constructs back to child records;
+data prep3; merge prep2a (in=one) prep2b prep2c; by duid; run;
+
+ 
+data prep4; 
+merge prep3 (in=one) parent.allyears1; by duid; if one; 
+run;
+
+proc sort data=prep4; by duid age2x; run;
+
+/*--------------------------------------------------------------
+4) AGE AT limitation ONSET & SIBLING ORDER RELATIVE TO ONSET
+   - ageofdis: age2x of the last func limited child within family
+   - older: child’s age relative to disability onset (0 if younger/at onset,
+            1 if older than onset age) only when famwdis=1 and child not func limited
+--------------------------------------------------------------*/
+* Keep only func limited children to find onset age within family;
+data prep4b; set prep4; by duid; if funclimt=1; run;
+data prep4c (keep=duid ageofdis); set prep4b; by duid; if last.duid; 
+ageofdis=age2x;
+run;
+proc sort data=prep4c; by duid ; run;
+
+* Merge age of onset back to all children;
+data prep4d; merge prep4c prep4; by duid;
+
+* Classify child’s relative age to onset for non-limited kids in func limited families;
+if famwdis=1 and funclimt=0 then do;
+   if age2x<=ageofdis then older=0; else
+   if age2x>ageofdis then older=1;
+end;
+if refrl1x in (4) or rfrel1x in (5, 6);
+keep duid dupersid panel refrl1x rfrel1x numkids birthord famwdis funclimt yearind age2x age4x sex racethx racethnx hispanx povcaty2 rthlth5 mnhlth5
+      obtotvy1 obtotvy2 obdrvy1 obdrvy2 ertoty1 ertoty2 varstr varpsu longwt agey1x ageofdis older
+	povcaty1 povcaty2 totexpy1 totexpy2 inscovy1 inscovy2 insurcy1 insurcy2 foodsty1 foodsty2 cshcn2;
+
+run;
+
+proc freq data=prep4d; tables famwdis*funclimt; run;
+
+
+/*--------------------------------------------------------------
+5) DERIVED ANALYSIS VARIABLES
+   - age, racecat, povcat, inscat, perceived health (hstat/mhstat),
+     utilization (docvis/ervis), total expend (tothex)
+--------------------------------------------------------------*/
+data prep5; set prep4d;
+
+if age4x>0 then age=age4x; else if age4x<0 then age=.;
+
+* sex: 1=male, 2=female;
+
+* race: 1=white, 2=black, 3=Hispanic, 4=other;
+if racethx=2 or racethnx=2 then racecat=1; else
+if racethx=3 or racethnx=3 then racecat=2; else
+if racethx=1 or racethnx=1 then racecat=3; else
+if racethx in(4,5,6) or racethnx in(4,5,6) then racecat=4;
+
+* poverty cat: 1=poor/near poor,low income 2=middle, 3=high income;
+if povcaty1 in(1,2,3) then povcat=1; else
+if povcaty1=4 then povcat=2; else
+if povcaty1=5 then povcat=3;
+
+* insurance cat: 1=private 2=public, 3=uninsured;
+if inscovy1=1 then inscat=1; else
+if inscovy1=2 then inscat=2; else
+if inscovy1=3 then inscat=3; else
+if inscovy1 in (-1, 4, 5, 6, 7, 8) then inscat=.;
+
+* perceived health status: 1=excellent/very good, 2=good/fair/poor;
+if rthlth5 in(1,2) then hstat=1; else
+if rthlth5 in(3,4,5) then hstat=2;
+
+* perceived mental health status: 1=excellent/very good, 2=good/fair/poor;
+if mnhlth5 in(1,2) then mhstat=1; else
+if mnhlth5 in(3,4,5) then mhstat=2;
+
+if obdrvy1>=0 and obdrvy2>=0 then docvis=obdrvy1+obdrvy2;
+if ertoty1>=0 and ertoty2>=0 then ervis=ertoty1+ertoty2;
+if totexpy1>=0 and totexpy2>=0 then tothex=totexpy1+totexpy2;
+
+
+run;
+
+proc freq data=prep5; tables racecat;run;
+
+/*--------------------------------------------------------------
+6) AGE GROUPS & FINAL KEEP LIST FOR CHILD-LEVEL FILE
+   - agegrp: 1=0–6, 2=7–12, 3=13–17
+--------------------------------------------------------------*/
+data prep6; set prep5;
+
+if 0<=age<=6 then agegrp=1; else
+if 7<=age<=12 then agegrp=2; else /* more age groups 5-6, 7-8....*/
+if 13<=age<=17 then agegrp=3;
+keep duid dupersid numkids sex agegrp ageofdis age famwdis  funclimt docvis ervis inscat racecat povcat panel 
+	sex tothex cshcn2;
+run;
+
+proc freq data=prep6; tables funclimt*cshcn2;run;
+
+/*--------------------------------------------------------------
+7) CMC IDENTIFICATION 
+   - Here: CMC=1 if docvis >= 8 AND funclimt=1; else 0
+--------------------------------------------------------------*/
+data prep7; set prep6;
+
+if docvis >= 8 and funclimt=1 then CMC=1; else CMC=0;
+run; 
+
+/*--------------------------------------------------------------
+8) DESCRIPTIVE TABLES (by groups)
+--------------------------------------------------------------*/
+* Basic distribution checks;
+proc sort data= prep7; by famwdis;run;
+proc freq  data=prep7; tables cmc* cshcn2; run;
+proc freq  data=prep7; tables cshcn2; run;
+
+* Characteristics among cshcn2==1;
+proc freq  data=prep7; tables sex agegrp inscat racecat povcat sex ; where cshcn2=1; run;
+
+* Means among cshcn2==2;
+proc means data=prep7; var numkids docvis ervis tothex; where cshcn2=2; run;
+
+* Characteristics among funclimt==1;
+proc freq  data=prep7; tables sex agegrp inscat racecat povcat sex ; where funclimt=1; run;
+proc means data=prep7; var numkids docvis ervis tothex; where funclimt=1; run;
+
+* Characteristics among CMC==1;
+proc freq  data=prep7; tables sex agegrp inscat racecat povcat sex ; where cmc=1; run;
+proc means data=prep7; var numkids docvis ervis tothex; where cmc=1; run;
+
+*Families with CMC;
+proc sort data=prep7; by duid descending CMC;run;
+data prep7a (keep=duid famwCMC); set prep7; by duid; if first.duid;
+famwCMC=CMC;
+run;
+proc sort data=prep7; by duid descending cshcn2;run;
+data prep7e (keep=duid famwCSHCN); set prep7; where cshcn2 in (1, 2); by duid descending cshcn2 ; if last.duid;
+famwCSHCN=cshcn2;
+run;
+
+*Agegroup coarsened -> family-level “any in group” indicators;
+data prep7d (keep= duid dupersid ageg1 ageg2 ageg3); set prep7; 
+if agegrp=1 then ageg1= 1; else ageg1= 0;
+if agegrp=2 then ageg2= 1; else ageg2= 0;
+if agegrp=3 then ageg3= 1; else ageg3= 0; 
+run;
+
+proc sql;
+  create table prep7d1 as
+  select duid,
+         max(ageg1) as agg1,
+         max(ageg2) as agg2,
+         max(ageg3) as agg3
+  from prep7d
+  group by duid;
+quit;
+
+*Final children dataset;
+
+data prep7b; merge prep7a (in=one) prep7 prep7d1 prep7e; by duid; run;
+data parent.childdata; set prep7b (keep=duid famwdis numkids famwCMC famwCSHCN agg1 agg2 agg3 ageofdis); by duid;if last.duid; run;
+proc freq data =  parent.childdata; tables famwdis famwCMC; run; 
+
